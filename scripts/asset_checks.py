@@ -25,8 +25,12 @@ PlanChecker = Callable[[Path, bool], dict[str, Any]]
 ASSET_STALE_DAYS = 90
 PLAN_AMEND_GRACE_DAYS = 30
 WARNING_PREVIEW_LIMIT = 5
+AGENTS_FILE_WARN_BYTES = 22_000
 AGENTS_FILE_MAX_BYTES = 24_000
 MANAGED_PROMPT_MAX_BYTES = 18_000
+AGENTS_RUNBOOK_RELATIVE = "docs/agent-runbook.md"
+_MANAGED_ENTRY_START_BYTES = b"<!-- docs-harness:managed-entry:start -->"
+_MANAGED_ENTRY_END_BYTES = b"<!-- docs-harness:managed-entry:end -->"
 
 
 def _warning_group(warning: str) -> tuple[str, bool]:
@@ -399,21 +403,48 @@ def _check_committed_runtime_packets(target: Path, *, fast: bool) -> tuple[list[
     return failures, warnings, checked
 
 
-def check_agents_file_budget(target: Path) -> list[str]:
-    """检查完整 AGENTS.md 字节数，防止超出 Antigravity 24 KB 单文件上限被截断。"""
+def inspect_agents_file_budget(target: Path) -> dict[str, Any] | None:
+    """分析 AGENTS.md 总字节与受管/自定义分账，返回预算状态（缺失或符号链接返回 None）。"""
     path = target / "AGENTS.md"
     if not path.is_file() or path.is_symlink():
-        return []
+        return None
     try:
-        size = path.stat().st_size
+        raw = path.read_bytes()
     except OSError:
+        return None
+    total = len(raw)
+    start = raw.find(_MANAGED_ENTRY_START_BYTES)
+    end = raw.find(_MANAGED_ENTRY_END_BYTES, start) if start >= 0 else -1
+    managed = (end + len(_MANAGED_ENTRY_END_BYTES) - start) if (start >= 0 and end >= start) else 0
+    custom = total - managed
+    if total > AGENTS_FILE_MAX_BYTES:
+        status = "exceeded"
+    elif total > AGENTS_FILE_WARN_BYTES:
+        status = "near_limit"
+    else:
+        status = "ok"
+    return {
+        "total_bytes": total,
+        "managed_bytes": managed,
+        "custom_bytes": custom,
+        "warn_bytes": AGENTS_FILE_WARN_BYTES,
+        "max_bytes": AGENTS_FILE_MAX_BYTES,
+        "headroom_bytes": AGENTS_FILE_MAX_BYTES - total,
+        "status": status,
+        "runbook_path": AGENTS_RUNBOOK_RELATIVE,
+    }
+
+
+def check_agents_file_budget(target: Path) -> list[str]:
+    """检查完整 AGENTS.md 字节数，防止超出 Antigravity 24 KB 单文件上限被截断。"""
+    budget = inspect_agents_file_budget(target)
+    if budget is None or budget["status"] != "exceeded":
         return []
-    if size > AGENTS_FILE_MAX_BYTES:
-        return [
-            f"WARN: AGENTS.md: 文件大小 {size} 字节超过 {AGENTS_FILE_MAX_BYTES} 字节上限，"
-            "在 Antigravity 等宿主中尾部规则会被截断，请精简块外规则或拆到按需文档"
-        ]
-    return []
+    return [
+        f"WARN: AGENTS.md: 文件大小 {budget['total_bytes']} 字节超过 {AGENTS_FILE_MAX_BYTES} 字节上限"
+        f"（受管块 {budget['managed_bytes']} 字节 + 项目自定义 {budget['custom_bytes']} 字节），"
+        f"在 Antigravity 等宿主中尾部规则会被截断，请将项目自定义压至 ≤4 KB 并将长细则外置到 {AGENTS_RUNBOOK_RELATIVE}"
+    ]
 
 
 def run_assets_check(

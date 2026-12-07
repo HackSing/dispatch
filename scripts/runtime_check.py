@@ -18,10 +18,9 @@ from runtime_packet import (
     is_simple_ui as _is_simple_ui, load_linked_acceptance as _load_acceptance,
     object_field as _object, require_absent as _require_absent, required_data_for as _required_data,
     required_fields as _required, required_states_for as _required_states, text as _text,
-    text_list as _text_list, validate_acceptance_alignment as _validate_alignment,
-    validate_ui_visual_review as _validate_ui_visual_review,
-    validate_viewport_identity as _validate_viewport_identity,
+    text_list as _text_list, validate_acceptance_alignment as _validate_alignment, validate_viewport_identity as _validate_viewport_identity,
 )
+from visual_review import validate_ui_visual_review as _validate_ui_visual_review
 
 RUNTIME_VERIFICATION_RELATIVE = ".docs-harness/runtime"
 RUNTIME_VERIFICATION_COMMITTED = "docs/runtime-verification"
@@ -405,7 +404,7 @@ def _validate_ui_details(ctx: _Context, ui: dict[str, Any], *, simple_ui: bool =
         for check_key in required_keys:
             _text(ctx, checks.get(check_key), f"ui.{key}.{check_key}", min_len=12)
     _refs(ctx, ui.get("evidence_refs"), "ui.evidence_refs", require_image=True)
-    _validate_ui_visual_review(ctx, ui, viewport_size_by_ref, require_review=bool(ctx.packet.get("acceptance_ref")))
+    _validate_ui_visual_review(ctx, ui, viewport_size_by_ref, require_review=bool(ctx.packet.get("acceptance_ref")), target=ctx.target, packet_path=ctx.packet_path)
 
 
 def _validate_probes(ctx: _Context) -> None:

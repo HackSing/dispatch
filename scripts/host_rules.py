@@ -53,6 +53,46 @@ trigger: always_on
 - 后台无头自动化验证（单测、构建、隐藏窗口截图回归）仍走 `run_command` 后台执行，不弹前台窗口。
 """
 
+OUTPUT_RULES_CONTENT = """---
+trigger: always_on
+---
+
+<!-- docs-harness:managed-host-rule:output-rules -->
+# 默认输出规范（通俗表达、图表与原型展示）
+
+面向用户回复（解释问题、排查原因、汇报进展、给出方案、演示原型、任务收尾）时，统一遵循以下输出规范（用户明确要求展开源码、行号、命令或技术细节时除外）：
+
+## 1. 表达口径（通俗产品/用户语言）
+- **先说人话结论**：直接讲清“遇到了什么现象、为什么会这样、准备怎么解决、对使用体验有什么影响、\
+需要用户拍板什么”，复杂技术机制优先用日常类比说透；一句只说一件事，同一概念全文同叫法。
+- **保留关键文件名，隐藏其余技术黑话**：需要定位时可保留少量关键文件名链接方便用户点开，\
+正文默认不出现函数名、变量名、类名、代码行号、端口/CLI 参数、原始日志片段和终端命令；\
+必须提到某个模块或概念时，直接翻成用户能懂的业务叫法。
+- **查实不降级，技术证据默认收起来**：内部仍须查源码、跑实测并标明「已查实」或「推测」\
+（图、卡片和网页里的判断同样标明证据等级）；有改动时的排查链路、改动路径、验证命令与退出码\
+统一写入收尾记录文件，纯问答或排查默认只写人话结论，用户追问再展开。
+- **方案只讲效果、边界和选择**：把技术改动翻译成“改完体验怎么变好、有哪些风险或限制、推荐选哪一项”。
+
+## 2. 呈现形式与图表
+- **按使用目的从轻到重选形式**：一句话能答完用 1–3 行纯文字；要拍板用带推荐的编号选项（支持点选时用点选）；\
+线性步骤用编号列表；对比用表格；逐条筛选用交互网页；看改动细节才给代码/diff/截图；教别人先出脚本与费用预估再出视频。
+- **图表与可视化**：用户表示没看懂/要全貌/问模块怎么配合，或存在三方以上交互、分支/状态变化、分阶段条件时主动出图\
+（先一句结论，再给图，图后最多补 3 条前提/边界）。在 Antigravity 中优先使用声明式 Mermaid 图表或 \
+`scripts/harness.py view` 生成 HTML，不手算坐标；必须手写 SVG 时渲染后截图核对箭头落点与文字不溢出。
+
+## 3. 交互原型（Antigravity 右侧全幅面板映射）
+- 对应 Docs Harness 通用规范中「原生全幅/侧栏预览面板优先」一档，在 Antigravity 中具体落到 **Antigravity 右侧 Artifact 全幅面板**：\
+在当前会话 `<Artifact Directory Path>` 下成对生成独立 Artifact（`<feature>_review_spec.md` 评审文档 + \
+`<feature>_prototype.html` 单文件可点击原型，`ArtifactMetadata: { UserFacing: true, RequestFeedback: false }`；\
+启用 Docs Harness 的项目同步留档 `.docs-harness/views/<task>-prototype.html`）。
+- 回复中直接给出成对的 Artifact Markdown 链接供右侧全幅面板打开交互操作，**严禁**使用 `<agent-embed>` 内联进狭窄聊天流裁切高度，\
+也无需另起本地浏览器服务；原型内置多状态切换与双视口预览（复杂评审按需采用三段式结构），正式编码禁复制原型内联样式。
+
+## 4. 任务收尾分流
+- 有改动的任务收尾按「结果 → 要你定 → 你没要求的改动 → 局限」四块写给用户做决定，\
+最后一行只给收尾记录路径；没有改动的问答或只读检查不套四块、不写记录。
+"""
+
 
 @dataclass(frozen=True)
 class HostRuleSpec:
@@ -70,10 +110,20 @@ ANTIGRAVITY_MANAGED_RULES: tuple[HostRuleSpec, ...] = (
         windows_only=False,
     ),
     HostRuleSpec(
+        filename="docs-harness-output-rules.md",
+        content=OUTPUT_RULES_CONTENT,
+        windows_only=False,
+    ),
+    HostRuleSpec(
         filename="docs-harness-windows-gui-launch.md",
         content=WINDOWS_GUI_LAUNCH_RULE_CONTENT,
         windows_only=True,
     ),
+)
+
+# 已被统一规则替代的旧受管规则：(文件名, 受管标记)，仅当标记匹配时自动清理，绝不误删用户手写规则。
+RETIRED_ANTIGRAVITY_MANAGED_RULES: tuple[tuple[str, str], ...] = (
+    ("docs-harness-plain-language.md", "<!-- docs-harness:managed-host-rule:plain-language -->"),
 )
 
 
@@ -119,4 +169,15 @@ def install_host_rules(
             continue
         atomic_write_text(dest, rule.content)
         changed.append(str(dest))
+    for filename, marker in RETIRED_ANTIGRAVITY_MANAGED_RULES:
+        retired = rules_dir / filename
+        if retired.is_symlink() or not retired.is_file():
+            continue
+        try:
+            text = retired.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if marker in text:
+            retired.unlink()
+            changed.append(str(retired))
     return (paths, changed)

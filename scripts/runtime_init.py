@@ -5,7 +5,13 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from managed_assets import atomic_write_json
+from design_style_brief import (
+    build_frontend_design_brief,
+    discover_design_token_files,
+    frontend_design_brief_relpath,
+    resolve_style_profile,
+)
+from managed_assets import atomic_write_json, atomic_write_text
 from runtime_check import RUNTIME_VERIFICATION_COMMITTED, RUNTIME_VERIFICATION_RELATIVE
 from runtime_packet import (
     PROBE_INTENTS,
@@ -21,6 +27,11 @@ from runtime_packet import (
     required_data_for,
     required_states_for,
     ui_check_groups_for,
+)
+from visual_review import (
+    build_visual_director_prompt,
+    build_visual_review_skeleton,
+    visual_director_prompt_relpath,
 )
 
 _DEFAULT_VIEWPORTS: dict[str, tuple[tuple[str, str, str | None], tuple[str, str, str | None]]] = {
@@ -102,7 +113,13 @@ def _build_data(surface: str, risk: str) -> list[dict[str, Any]]:
     return items
 
 
-def _build_ui(surface: str, risk: str, acceptance_ref: str | None) -> dict[str, Any]:
+def _build_ui(
+    surface: str,
+    risk: str,
+    *,
+    style_id: str = "",
+    token_files: list[str] | None = None,
+) -> dict[str, Any]:
     if surface not in UI_SURFACES:
         return {"applicable": False, "reason": f"<说明为何 {surface} 任务不涉及可视化界面验证（至少 12 字）>"}
     simple_ui = is_simple_ui(surface, risk)
@@ -124,13 +141,12 @@ def _build_ui(surface: str, risk: str, acceptance_ref: str | None) -> dict[str, 
             for sub_key in UI_CHECK_KEYS[group]
         }
     ui["evidence_refs"] = ui_refs
-    if acceptance_ref and not simple_ui:
-        ui["visual_review"] = {
-            "reviewer": "product_visual_director_subagent",
-            "verdict": "approved",
-            "reviewed_screenshots": list(ui_refs),
-            "findings": ["<产品视觉总监六维评审具体发现或肯定依据（至少 12 字）；无多模态子智能体时改 reviewer=fallback_self 并填 fallback_reason>"],
-        }
+    if not simple_ui:
+        ui["visual_review"] = build_visual_review_skeleton(
+            ui_refs,
+            style_id=style_id or "web_app",
+            token_files=token_files,
+        )
     return ui
 
 
@@ -160,6 +176,8 @@ def build_packet_skeleton(
     *,
     mock: bool = False,
     acceptance_ref: str | None = None,
+    style: str | None = None,
+    token_files: list[str] | None = None,
 ) -> dict[str, Any]:
     if not isinstance(task, str) or not TASK_PATTERN.fullmatch(task):
         raise ValueError("task 必须是小写 slug，只能包含字母、数字、点、下划线和连字符")
@@ -167,6 +185,7 @@ def build_packet_skeleton(
         raise ValueError("surface 仅接受 " + "/".join(SURFACES))
     if risk not in RISK_LEVELS:
         raise ValueError("risk 仅接受 " + "/".join(RISK_LEVELS))
+    style_id = resolve_style_profile(Path("."), surface, style)
     normalized_ref = _validate_acceptance_ref_format(acceptance_ref) if acceptance_ref else None
     if normalized_ref and is_simple_ui(surface, risk):
         raise ValueError("关联 acceptance_ref 的 UI 运行态证据必须使用 risk=complex")
@@ -192,7 +211,7 @@ def build_packet_skeleton(
         "flows": _build_flows(risk, normalized_ref),
         "states": _build_states(surface, risk),
         "data": _build_data(surface, risk),
-        "ui": _build_ui(surface, risk, normalized_ref),
+        "ui": _build_ui(surface, risk, style_id=style_id, token_files=token_files),
         "probes": _build_probes(surface, risk),
         "defects": [],
         "no_defect_rationale": (
@@ -206,6 +225,54 @@ def build_packet_skeleton(
     return packet
 
 
+def _write_ui_prompts(
+    target: Path,
+    task: str,
+    surface: str,
+    risk: str,
+    style_id: str,
+    token_files: list[str],
+    packet_ref: str,
+    evidence_rel: str,
+    viewports: list[dict[str, Any]],
+    payload: dict[str, Any],
+) -> None:
+    brief_ref = frontend_design_brief_relpath(task)
+    brief_path = target / brief_ref
+    brief_path.parent.mkdir(parents=True, exist_ok=True)
+    complex_ui = not is_simple_ui(surface, risk)
+    prompt_ref = visual_director_prompt_relpath(task) if complex_ui else None
+    atomic_write_text(
+        brief_path,
+        build_frontend_design_brief(
+            task=task, surface=surface, style_id=style_id,
+            token_files=token_files, packet_ref=packet_ref, visual_prompt_ref=prompt_ref,
+        ),
+    )
+    payload["style_profile"] = style_id
+    payload["detected_token_files"] = token_files
+    payload["design_brief_ref"] = brief_ref
+    if complex_ui and prompt_ref:
+        atomic_write_text(
+            target / prompt_ref,
+            build_visual_director_prompt(
+                task=task, surface=surface, packet_ref=packet_ref,
+                viewports=viewports, style_id=style_id, token_files=token_files,
+            ),
+        )
+        payload["visual_review_prompt_ref"] = prompt_ref
+        payload["next_action"] = (
+            f"动工前先阅读 {brief_ref} 锁定 {style_id} 端风格与项目设计 Token；"
+            f"完工截齐 {evidence_rel}/ 双视口真图后，将 {prompt_ref} 填好业务目标委派只读子智能体执行「产品视觉总监」盲审并写入 ui.visual_review，"
+            f"最后运行 python3 scripts/harness.py runtime check --target . --packet {packet_ref} --json"
+        )
+    else:
+        payload["next_action"] = (
+            f"动工前先阅读 {brief_ref} 对齐 {style_id} 端风格与项目设计 Token；"
+            f"补齐真实观察与 {evidence_rel}/ 截图后，运行 python3 scripts/harness.py runtime check --target . --packet {packet_ref} --json"
+        )
+
+
 def init_runtime_packet(
     target: Path,
     task: str,
@@ -214,10 +281,17 @@ def init_runtime_packet(
     *,
     mock: bool = False,
     acceptance_ref: str | None = None,
+    style: str | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
     target = Path(target).resolve()
-    packet = build_packet_skeleton(task, surface, risk, mock=mock, acceptance_ref=acceptance_ref)
+    style_id = resolve_style_profile(target, surface, style) if surface in SURFACES else ""
+    token_files = discover_design_token_files(target) if surface in UI_SURFACES else []
+    packet = build_packet_skeleton(
+        task, surface, risk,
+        mock=mock, acceptance_ref=acceptance_ref,
+        style=style_id or style, token_files=token_files,
+    )
     root_rel = RUNTIME_VERIFICATION_COMMITTED if risk == "complex" else RUNTIME_VERIFICATION_RELATIVE
     root_kind = "committed" if risk == "complex" else "local"
     packet_dir = target / root_rel / task
@@ -229,7 +303,7 @@ def init_runtime_packet(
     atomic_write_json(packet_path, packet)
     packet_ref = packet_path.relative_to(target).as_posix()
     evidence_rel = evidence_dir.relative_to(target).as_posix()
-    return {
+    payload: dict[str, Any] = {
         "status": "created",
         "packet_ref": packet_ref,
         "evidence_dir": evidence_rel,
@@ -242,5 +316,15 @@ def init_runtime_packet(
             "viewport_themes": list(VIEWPORT_THEMES),
             "no_defect_rationale": "有 defects 时必须为 null；无 defects 时必填 >=30 字",
         },
-        "next_action": f"补齐真实观察与 {evidence_rel}/ 下的证据文件后，运行 python3 scripts/harness.py runtime check --target . --packet {packet_ref} --json",
     }
+    if surface in UI_SURFACES:
+        _write_ui_prompts(
+            target, task, surface, risk, style_id, token_files,
+            packet_ref, evidence_rel, packet["ui"]["viewports"], payload,
+        )
+    else:
+        payload["next_action"] = (
+            f"补齐真实观察与 {evidence_rel}/ 下的证据文件后，运行 "
+            f"python3 scripts/harness.py runtime check --target . --packet {packet_ref} --json"
+        )
+    return payload

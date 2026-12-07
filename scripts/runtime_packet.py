@@ -12,10 +12,12 @@ from managed_assets import fingerprint
 
 RUNTIME_PACKET_SCHEMA = "docs-harness/runtime-verification/v1"
 ACCEPTANCE_ASSET_SCHEMA_VERSION = "docs-harness/acceptance-asset/v1"
-RUNTIME_PACKET_EXAMPLE = """快速生成骨架（推荐，字段由 schema 常量自动派生）：
+RUNTIME_PACKET_EXAMPLE = """快速生成骨架（推荐；UI/封面任务在动工前先跑 init 自动探测项目 Token 并生成前置设计简报）：
   python3 scripts/harness.py runtime init --target . --task <task> \\
     --surface <web_ui|desktop_ui|mobile_ui|api|cli|install|other> \\
-    --risk <simple|complex> [--mock] [--acceptance-ref <path>] [--force]
+    --risk <simple|complex> \\
+    [--style <ios_hig|android_material|mobile_adaptive|desktop_native|web_app|cover_editorial|illustration_asset>] \\
+    [--mock] [--acceptance-ref <path>] [--force]
 
 运行态证据包形状（docs-harness/runtime-verification/v1）：
 {
@@ -50,8 +52,22 @@ RUNTIME_PACKET_EXAMPLE = """快速生成骨架（推荐，字段由 schema 常�
     "visual_review": {
       "reviewer": "product_visual_director_subagent|fallback_self",
       "verdict": "approved|changes_requested",
+      "style_profile": "ios_hig|android_material|mobile_adaptive|desktop_native|web_app|cover_editorial|illustration_asset",
       "reviewed_screenshots": ["evidence/light.png", "evidence/narrow.png"],
-      "findings": ["<六维评审具体发现或肯定依据，>=12字>"],
+      "screenshot_observations": {
+        "evidence/light.png": "<逐图复述实际看到的布局区块、核心文案与主按钮位置，>=16字>",
+        "evidence/narrow.png": "<逐图复述窄屏实际看到的折行排版变化与边界，>=16字，不得重复>"
+      },
+      "dimension_checks": {
+        "hierarchy": "<首屏主次层级具体观察，>=12字>",
+        "spacing": "<间距对齐具体观察，>=12字>",
+        "contrast": "<配色对比度具体观察，>=12字>",
+        "interaction": "<交互状态反馈具体观察，>=12字>",
+        "copy": "<纯用户语言文案具体观察，>=12字>",
+        "responsive": "<跨尺寸响应式溢出具体观察，>=12字>"
+      },
+      "token_compliance": "<对照 style_profile 风格禁区与项目设计 Token 抽查色彩/圆角/字号/间距一致性的结论，>=16字>",
+      "findings": ["<P0/P1/P2 分级结论或修复闭环记录，>=12字>"],
       "fallback_reason": "<仅 fallback_self 必填>=12字>"
     }
   },
@@ -63,7 +79,11 @@ RUNTIME_PACKET_EXAMPLE = """快速生成骨架（推荐，字段由 schema 常�
   "conclusion": "<运行态结论，>=20字>"
 }
 路径与分级：
-- A/B 级复杂、核心交互改版或 live_e2e 放 docs/runtime-verification/<task>/packet.json（risk=complex，入库）；UI 须提供 ui.viewports（>=2 个不同尺寸，满足 >=2 不同尺寸时可用可选 theme=light|dark 拆分同尺寸明暗主题）、4 组 ui.*_checks 与双桶对抗探测；关联 acceptance_ref 时必填 ui.visual_review 且终态为 approved（最多 2-3 轮）。
+- UI 任务在动工前运行 runtime init，自动探测项目已有设计 Token 并在 .docs-harness/inputs/<task>-frontend-design-brief.md 生成分端设计前置简报；
+  A/B 级复杂、核心交互改版或 live_e2e 放 docs/runtime-verification/<task>/packet.json（risk=complex，入库），
+  提供 ui.viewports（>=2 个不同尺寸，可用可选 theme=light|dark 拆分明暗主题）、4 组 ui.*_checks 与双桶探测，
+  同时自动生成 .docs-harness/inputs/<task>-visual-director-prompt.md 供只读子智能体对照同源端风格与项目 Token 逐维盲审（最多 2-3 轮，终态 approved）；
+  关联 acceptance_ref 时强制必填 ui.visual_review，新填审查必须含 style_profile、screenshot_observations、dimension_checks 与 token_compliance。
 - 非 UI 小改动与 C 级局部 UI 微调（单组件/单弹窗样式、对齐、文案或状态行调整，无 acceptance_ref）放 .docs-harness/runtime/<task>/packet.json（risk=simple，不入库）；C 级 UI 轻量门槛：>=1 流程、>=1 视口截图、visual_checks+copy_checks、success+error 状态、realistic+empty 数据、>=1 对抗探测。
 关键互斥约束：
 - 非 UI 任务 ui 设为 {"applicable": false, "reason": "<>=12字>"}；states 中 applicable=false 时须显式保留 expected: null, observed: null, evidence_refs: [] 并填 reason。
@@ -110,11 +130,6 @@ SIMPLE_UI_FIELDS = (
 SIMPLE_UI_CHECK_GROUPS = ("visual_checks", "copy_checks")
 UI_OPTIONAL_FIELDS = ("visual_review",)
 ALLOWED_UI_FIELDS = UI_FIELDS + UI_OPTIONAL_FIELDS
-VISUAL_REVIEW_FIELDS = ("reviewer", "verdict", "reviewed_screenshots", "findings", "fallback_reason")
-VISUAL_REVIEW_REQUIRED_FIELDS = ("reviewer", "verdict", "reviewed_screenshots", "findings")
-VISUAL_REVIEWERS = ("product_visual_director_subagent", "fallback_self")
-VISUAL_REVIEW_VERDICTS = ("approved", "changes_requested")
-VISUAL_REVIEW_MAX_ROUNDS = 3
 VIEWPORT_FIELDS = ("name", "size", "evidence_refs")
 VIEWPORT_OPTIONAL_FIELDS = ("theme",)
 ALLOWED_VIEWPORT_FIELDS = VIEWPORT_FIELDS + VIEWPORT_OPTIONAL_FIELDS
@@ -461,52 +476,6 @@ def git_ignored_set(target: Path, paths: list[Path]) -> set[Path] | None:
         return None
     text = result.stdout.decode("utf-8", errors="replace")
     return {rel_map[item] for item in text.split("\0") if item in rel_map}
-
-
-def validate_ui_visual_review(
-    ctx: PacketContext,
-    ui: dict[str, Any],
-    viewport_size_by_ref: dict[str, str],
-    *,
-    require_review: bool,
-) -> None:
-    review = ui.get("visual_review")
-    if review is None:
-        if require_review:
-            ctx.error(
-                "runtime_ui_visual_review_missing",
-                "关联 acceptance_ref 的 UI 运行态证据必须包含 ui.visual_review（产品视觉总监子智能体审查记录）",
-                "ui.visual_review",
-            )
-        return
-    obj = object_field(ctx, review, "ui.visual_review", VISUAL_REVIEW_FIELDS)
-    if obj is None or not required_fields(ctx, obj, VISUAL_REVIEW_REQUIRED_FIELDS, "ui.visual_review"):
-        return
-    reviewer = obj.get("reviewer")
-    if reviewer not in VISUAL_REVIEWERS:
-        ctx.error("runtime_ui_visual_review_invalid", "ui.visual_review.reviewer 仅接受 " + "/".join(VISUAL_REVIEWERS), "ui.visual_review.reviewer")
-    fallback_reason = obj.get("fallback_reason")
-    if reviewer == "fallback_self":
-        text(ctx, fallback_reason, "ui.visual_review.fallback_reason", min_len=12)
-    elif reviewer == "product_visual_director_subagent" and fallback_reason not in (None, ""):
-        ctx.error("runtime_ui_visual_review_invalid", "由产品视觉总监子智能体审查时不要填写 fallback_reason", "ui.visual_review.fallback_reason")
-    verdict = obj.get("verdict")
-    if verdict not in VISUAL_REVIEW_VERDICTS:
-        ctx.error("runtime_ui_visual_review_invalid", "ui.visual_review.verdict 仅接受 " + "/".join(VISUAL_REVIEW_VERDICTS), "ui.visual_review.verdict")
-    elif verdict != "approved":
-        ctx.error("runtime_ui_visual_review_unapproved", "ui.visual_review.verdict 必须为 approved；仍为 changes_requested 时须修复重截并复审通过", "ui.visual_review.verdict")
-    reviewed = text_list(ctx, obj.get("reviewed_screenshots"), "ui.visual_review.reviewed_screenshots", min_items=2)
-    if reviewed:
-        if len(reviewed) != len(set(reviewed)):
-            ctx.error("runtime_ui_visual_review_screenshots_invalid", "ui.visual_review.reviewed_screenshots 不能重复引用同一截图", "ui.visual_review.reviewed_screenshots")
-        unknown_refs = [ref for ref in reviewed if ref not in viewport_size_by_ref]
-        if unknown_refs:
-            ctx.error("runtime_ui_visual_review_screenshots_invalid", "ui.visual_review.reviewed_screenshots 必须是 ui.viewports 中的真实截图：" + "、".join(unknown_refs), "ui.visual_review.reviewed_screenshots")
-        elif len({viewport_size_by_ref[ref] for ref in reviewed}) < 2:
-            ctx.error("runtime_ui_visual_review_screenshots_invalid", "ui.visual_review.reviewed_screenshots 至少需覆盖 2 个不同尺寸视口的真实截图", "ui.visual_review.reviewed_screenshots")
-    findings = text_list(ctx, obj.get("findings"), "ui.visual_review.findings", min_items=1)
-    for idx, item in enumerate(findings):
-        text(ctx, item, f"ui.visual_review.findings[{idx}]", min_len=12)
 
 
 def validate_viewport_identity(
