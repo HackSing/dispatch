@@ -121,6 +121,26 @@ VISUAL_STYLE_PROFILES: dict[str, StyleProfile] = {
     ),
 }
 VISUAL_STYLE_IDS: tuple[str, ...] = tuple(VISUAL_STYLE_PROFILES)
+VISUAL_ASSET_STYLES: tuple[str, ...] = ("cover_editorial", "illustration_asset")
+
+AI_IMAGE_PROMPT_RULES: tuple[str, ...] = (
+    "**画芯与排版解耦**：严禁在生图提示词中用精确百分比坐标命令生图模型排全版（极易爆框裁切）；"
+    "AI 只负责生成纯净无字的独立画芯或底板，画幅留白、无缝铺底与全部可读大字一律交由 HTML/代码脚本精确控制",
+    "**锁定正向工艺与密度锚点**：明确写出纸张/表面材质、笔触或排线密度、光影质感与构图节奏"
+    "（如“高密度铜版交叉排线 + 游标刻度 + 哑光手工蜡印”），禁止只写抽象形容词导致退化成简笔画或廉价矢量",
+    "**配角与点缀必须写相对尺码**：所有印章、徽标、次要器物须给出明确相对比例参照"
+    "（如“直径不超过画框高度的 1/6”），防止生成体量过大抢戏或压迫边界",
+    "**禁止色调与质感指令自相矛盾**：写死“纯单色墨黑”就不得同段夹带“黄铜/金属暖色”，"
+    "写死“立体浮雕质感”就不得段尾附加“零阴影零立体”",
+    "**严格零伪字与零测量数字隔离**：画面内零中英文正文、零数字标号、零伪拉丁字母，全部可读文字交由外部排版渲染；"
+    "同时**不要在物体形态描述里写具体角度或尺寸数字**（如“18 度”“5mm”，改用自然形态词如“微微张开呈细长 V 形”），防止生图模型将其字面画成标注文字",
+    "**参考图只借工艺不死套旧构图**：带参考图生图时必须声明继承的材质/光线/色板基因并显式剥离旧物件与旧版式；"
+    "出图后第一时间运行 `harness.py runtime inspect --check-bleed`（0.3 秒）确认零爆框、零坏图再合成",
+)
+
+
+def is_visual_asset_style(style_id: str | None) -> bool:
+    return style_id in VISUAL_ASSET_STYLES
 
 _IGNORED_DIRS = frozenset({
     ".git", "node_modules", "dist", "build", "out", "coverage", "target",
@@ -279,6 +299,48 @@ def format_token_guidance_lines(token_files: list[str], *, for_reviewer: bool) -
     ]
 
 
+def _build_delivery_checklist(
+    *,
+    task: str,
+    style_id: str,
+    packet_ref: str,
+    visual_prompt_ref: str | None,
+) -> list[str]:
+    evidence_dir = f"{Path(packet_ref).parent.as_posix()}/evidence"
+    inspect_cmd = f"`python3 scripts/harness.py runtime inspect --target . --image {evidence_dir}/<图1> --image {evidence_dir}/<图2> --check-bleed --json`"
+    if is_visual_asset_style(style_id):
+        prompt_rules = [f"{idx}. {rule}。" for idx, rule in enumerate(AI_IMAGE_PROMPT_RULES, start=1)]
+        closeout = (
+            f"3. **先 0.3 秒体检、再轻量档视觉总监盲审**：出齐高清成品图与缩略/对比图后，先运行 {inspect_cmd} 生成确定性像素体检摘要（当场拦截爆框、白黑废图、边缘漏底与重复图），再将体检摘要贴入 `{visual_prompt_ref}` 委派轻量快速档只读子智能体（禁写像素脚本、只看图裁决）执行同源盲审并写入 `{packet_ref}` 的 `ui.visual_review`。"
+            if visual_prompt_ref
+            else f"3. **先 0.3 秒体检再自查收敛**：成品图写入 `{evidence_dir}/` 后，先运行 {inspect_cmd} 核对尺寸、漏底与出血留白，对照本简报确认无误后完成 `{packet_ref}` 校验。"
+        )
+        return [
+            "## 四、AI 生图提示词编译铁律（6 条防翻车源头护栏）",
+            "",
+            *prompt_rules,
+            "",
+            "## 五、视觉素材三步交付清单",
+            "",
+            "1. **先锁文案与视觉规范**：动工生图前先锁定主/副文案与项目既有色板 Token，严禁未锁文案先抢跑生图。",
+            "2. **纯净画芯生图 + 代码精确排版**：按上方 6 条铁律产出无字画芯/底板，再用独立 HTML/排版脚本完成 2× 高清大字合成并同步生成 `400px` 缩略图（或亮/暗底嵌入对比图）。",
+            closeout,
+        ]
+    closeout_line = (
+        f"4. **完工截图、0.3 秒体检与同源盲审**：后台隐藏窗口/无头模拟器截取至少 2 个不同视口真图后，先运行 `python3 scripts/harness.py runtime inspect --target . --image {evidence_dir}/<图1> --image {evidence_dir}/<图2> --json` 获取确定性像素体检摘要，再贴入 `{visual_prompt_ref}` 委派轻量快速档只读子智能体（禁写像素脚本）执行「产品视觉总监」盲审，写入 `{packet_ref}` 的 `ui.visual_review`。"
+        if visual_prompt_ref
+        else f"4. **完工后台截图自查**：在后台截取真实渲染图放入 `{evidence_dir}/`，先跑 `runtime inspect` 确认非空白/尺寸匹配，对照本简报核对视觉对齐与纯用户文案后完成 `{packet_ref}` 校验。"
+    )
+    return [
+        "## 四、前端交付四步执行清单",
+        "",
+        "1. **先锁 Token 与既有组件**：先读上方探测到的项目设计 Token 与既有共享组件库，确定本次复用的颜色、间距、圆角与状态组件，不重复造野生轮子。",
+        f"2. **较大改动先出可点击原型确认**：新增页面、核心弹窗或布局交互大改时，按本风格先生成单文件可点击原型（`.docs-harness/views/{task}-prototype.html`，含正常/空/加载/错误状态切换与双视口预览），经用户确认后再写正式代码（正式代码严禁直接复制原型的内联样式）。",
+        "3. **全状态与纯消费者文案实现**：同步实现正常、空状态（带明确下一步引导按钮）、加载态、错误恢复态与聚焦/悬停态；所有可见文字必须用普通用户语言，严禁漏出英文异常名、错误码、字段名或只写“操作失败”。",
+        closeout_line,
+    ]
+
+
 def build_frontend_design_brief(
     *,
     task: str,
@@ -292,15 +354,18 @@ def build_frontend_design_brief(
     dna_lines = [f"- {line}。" for line in profile.design_dna]
     ban_lines = [f"- {line}。" for line in profile.anti_patterns]
     token_lines = format_token_guidance_lines(token_files, for_reviewer=False)
-    closeout_line = (
-        f"4. **完工截图与同源盲审**：后台隐藏窗口/无头模拟器截取至少 2 个不同视口真图后，按配套生成的 `{visual_prompt_ref}` 委派独立只读子智能体执行「产品视觉总监」盲审（将严格按本简报的 `{style_id}` 风格禁区与项目 Token 逐项验货），写入 `{packet_ref}` 的 `ui.visual_review`。"
-        if visual_prompt_ref
-        else f"4. **完工后台截图自查**：在后台截取真实渲染图放入 `{Path(packet_ref).parent.as_posix()}/evidence/`，对照本简报核对视觉对齐与纯用户文案后完成 `{packet_ref}` 校验。"
+    checklist = _build_delivery_checklist(
+        task=task, style_id=style_id, packet_ref=packet_ref, visual_prompt_ref=visual_prompt_ref,
+    )
+    heading = (
+        f"# 视觉素材设计与 AI 生图前置规范（{task}）"
+        if is_visual_asset_style(style_id)
+        else f"# 前端设计风格与项目 Token 实现前置规范（{task}）"
     )
     return "\n".join([
-        f"# 前端设计风格与项目 Token 实现前置规范（{task}）",
+        heading,
         "",
-        "> **主智能体开工前必读（写 HTML 原型与正式 UI 代码前必须加载本规范）**：",
+        "> **主智能体开工前必读（写生图提示词、HTML 原型或正式 UI 代码前必须加载本规范）**：",
         f"> 当前任务运行面为 `{surface}`，绑定设计风格为 **`{profile.id}` — {profile.label}**（适用：{profile.scenarios}）。",
         "> 如需切换场景（例如海报封面用 `--style cover_editorial`、产品插图用 `--style illustration_asset`、苹果原生用 `--style ios_hig`、安卓用 `--style android_material`），请用 `runtime init ... --style <风格> --force` 重新生成。",
         "",
@@ -308,7 +373,7 @@ def build_frontend_design_brief(
         "",
         *dna_lines,
         "",
-        "## 二、跨端串味与廉价感一票否决禁区（写代码时严禁触犯）",
+        "## 二、跨端串味与廉价感一票否决禁区（实现与生图时严禁触犯）",
         "",
         *ban_lines,
         "",
@@ -316,11 +381,6 @@ def build_frontend_design_brief(
         "",
         *token_lines,
         "",
-        "## 四、前端交付四步执行清单",
-        "",
-        "1. **先锁 Token 与既有组件**：先读上方探测到的项目设计 Token 与既有共享组件库，确定本次复用的颜色、间距、圆角与状态组件，不重复造野生轮子。",
-        f"2. **较大改动先出可点击原型确认**：新增页面、核心弹窗或布局交互大改时，按本风格先生成单文件可点击原型（`.docs-harness/views/{task}-prototype.html`，含正常/空/加载/错误状态切换与双视口预览），经用户确认后再写正式代码（正式代码严禁直接复制原型的内联样式）。",
-        "3. **全状态与纯消费者文案实现**：同步实现正常、空状态（带明确下一步引导按钮）、加载态、错误恢复态与聚焦/悬停态；所有可见文字必须用普通用户语言，严禁漏出英文异常名、错误码、字段名或只写“操作失败”。",
-        closeout_line,
+        *checklist,
         "",
     ])

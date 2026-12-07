@@ -58,6 +58,7 @@ _ACTION_FLAGS: dict[tuple[str, str | None], frozenset[str]] = {
     ("plugin", "upgrade"): frozenset({"--apply", "--ref", "--source-dir"}),
     ("runtime", "check"): frozenset({"--packet"}),
     ("runtime", "init"): frozenset({"--task", "--surface", "--risk", "--style", "--mock", "--acceptance-ref", "--force"}),
+    ("runtime", "inspect"): frozenset({"--image", "--expected-size", "--check-bleed"}),
     ("assets-check", None): frozenset({"--strict", "--fast", "--verbose"}),
     ("self-test", None): frozenset(),
 }

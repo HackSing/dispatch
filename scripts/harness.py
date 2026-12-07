@@ -37,6 +37,7 @@ from report_check import add_report_parser, check_report
 from checklist_check import add_checklist_parser, run_checklist_check
 from runtime_check import RUNTIME_VERIFICATION_RELATIVE, check_packet
 from design_style_brief import VISUAL_STYLE_IDS
+from image_probe import inspect_image_paths
 from runtime_init import init_runtime_packet
 from runtime_packet import RISK_LEVELS, RUNTIME_PACKET_EXAMPLE, SURFACES, is_runtime_packet_ref
 from script_hygiene import check_script_line_endings
@@ -140,7 +141,7 @@ from plan_selection import (
     validate_selection,
 )
 
-VERSION = "2.44.0"
+VERSION = "2.45.0"
 CONFIG_SCHEMA = "docs-harness/project-config/v13"
 KNOWN_LEGACY_CONFIG_SCHEMAS = {
     f"docs-harness/project-config/v{version}" for version in range(1, 13)
@@ -194,6 +195,7 @@ MANAGED_MODULE_RELATIVE_FILES = (
     "runtime_init.py",
     "runtime_packet.py",
     "design_style_brief.py",
+    "image_probe.py",
     "visual_review.py",
     "symbol_check.py",
     "acceptance_diagnostics.py",
@@ -4529,8 +4531,26 @@ def command_plugin(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     return run_plugin_command(args, HarnessError)
 
 def command_runtime(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
-    """运行态证据包骨架生成（init）与校验（check）；不启动应用。"""
+    """运行态证据包骨架生成（init）、图片确定性体检（inspect）与校验（check）；不启动应用。"""
     target = safe_target(args.target)
+    if args.action == "inspect":
+        images = list(args.image or [])
+        if not images:
+            raise HarnessError(
+                "runtime inspect 缺少必填参数：--image（可重复传入多张截图）",
+                code="runtime_inspect_missing_images",
+                next_action="传入至少一个 --image <path> 后重试；示例见 harness.py runtime --help",
+            )
+        try:
+            payload = inspect_image_paths(
+                target,
+                images,
+                expected_sizes=args.expected_size or [],
+                check_bleed=bool(args.check_bleed),
+            )
+        except ValueError as exc:
+            raise HarnessError(str(exc), code="runtime_inspect_invalid", next_action="检查 --expected-size 格式（WxH）与数量后重试") from exc
+        return (0 if payload["status"] == "passed" else 2), payload
     if args.action == "init":
         missing = [flag for flag, val in (("--task", args.task), ("--surface", args.surface), ("--risk", args.risk)) if not val]
         if missing:
@@ -4865,11 +4885,11 @@ def add_acceptance_parser(commands: argparse._SubParsersAction) -> None:
 def add_runtime_parser(commands: argparse._SubParsersAction) -> None:
     runtime = commands.add_parser(
         "runtime",
-        help="运行态验证证据包骨架生成（init）与硬校验（check）",
+        help="运行态验证证据包骨架生成（init）、0.3s 图片确定性体检（inspect）与硬校验（check）",
         epilog=RUNTIME_PACKET_EXAMPLE,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    runtime.add_argument("action", choices=("check", "init"))
+    runtime.add_argument("action", choices=("check", "init", "inspect"))
     add_target(runtime)
     runtime.add_argument("--packet", help="证据包路径，相对 target 解析（check 必填）")
     runtime.add_argument("--task", help="任务 slug（init 必填，仅小写字母/数字/._-）")
@@ -4883,6 +4903,9 @@ def add_runtime_parser(commands: argparse._SubParsersAction) -> None:
     runtime.add_argument("--mock", action="store_true", help="声明 environment.mock=true 并生成 mock 占位（仅 init）")
     runtime.add_argument("--acceptance-ref", help="关联活跃 Acceptance 路径 docs/acceptance/<name>.json（仅 init）")
     runtime.add_argument("--force", action="store_true", help="覆盖已存在的 packet.json（仅 init）")
+    runtime.add_argument("--image", action="append", help="待体检截图路径，可重复传多个（仅 inspect 必填）")
+    runtime.add_argument("--expected-size", action="append", help="与 --image 按顺序对应的期望尺寸 WxH（仅 inspect 可选）")
+    runtime.add_argument("--check-bleed", action="store_true", help="开启封面/插图四边安全出血留白检测（仅 inspect 可选）")
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(

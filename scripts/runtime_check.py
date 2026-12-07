@@ -20,7 +20,9 @@ from runtime_packet import (
     required_fields as _required, required_states_for as _required_states, text as _text,
     text_list as _text_list, validate_acceptance_alignment as _validate_alignment, validate_viewport_identity as _validate_viewport_identity,
 )
-from visual_review import validate_ui_visual_review as _validate_ui_visual_review
+from design_style_brief import is_visual_asset_style as _is_visual_asset_style
+from image_probe import validate_packet_ui_images as _validate_ui_images
+from visual_review import is_untouched_committed_packet as _is_untouched_packet, validate_ui_visual_review as _validate_ui_visual_review
 
 RUNTIME_VERIFICATION_RELATIVE = ".docs-harness/runtime"
 RUNTIME_VERIFICATION_COMMITTED = "docs/runtime-verification"
@@ -35,10 +37,7 @@ class _Context:
     packet: dict[str, Any]
     errors: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[dict[str, Any]] = field(default_factory=list)
-    stats: dict[str, int] = field(default_factory=lambda: {
-        "flows": 0, "states": 0, "data": 0, "probes": 0, "viewports": 0,
-        "iterations": 0, "defects": 0,
-    })
+    stats: dict[str, int] = field(default_factory=lambda: {"flows": 0, "states": 0, "data": 0, "probes": 0, "viewports": 0, "iterations": 0, "defects": 0})
     evidence: dict[str, Path] = field(default_factory=dict)
     evidence_hashes: dict[str, str] = field(default_factory=dict)
     evidence_refs: list[tuple[Path, str, str]] = field(default_factory=list)
@@ -48,16 +47,10 @@ class _Context:
     iteration_records: list[dict[str, Any]] = field(default_factory=list)
 
     def error(self, code: str, message: str, path: str | None = None) -> None:
-        item = {"code": code, "message": message}
-        if path:
-            item["path"] = path
-        self.errors.append(item)
+        self.errors.append({"code": code, "message": message, **({"path": path} if path else {})})
 
     def warn(self, code: str, message: str, path: str | None = None) -> None:
-        item = {"code": code, "message": message}
-        if path:
-            item["path"] = path
-        self.warnings.append(item)
+        self.warnings.append({"code": code, "message": message, **({"path": path} if path else {})})
 
 
 def check_packet(target: Path, packet_path: Path) -> dict[str, Any]:
@@ -375,6 +368,7 @@ def _validate_ui_details(ctx: _Context, ui: dict[str, Any], *, simple_ui: bool =
     size_themes: dict[str, set[str | None]] = {}
     image_hashes: list[tuple[str, str]] = []
     viewport_size_by_ref: dict[str, str] = {}
+    image_targets: list[tuple[Path, str, str | None]] = []
     for index, raw in enumerate(viewports):
         label = f"ui.viewports[{index}]"
         viewport = _object(ctx, raw, label, ALLOWED_VIEWPORT_FIELDS)
@@ -383,18 +377,26 @@ def _validate_ui_details(ctx: _Context, ui: dict[str, Any], *, simple_ui: bool =
         size = _validate_viewport_identity(ctx, label, viewport, sizes, seen_size_themes, size_themes)
         raw_refs = viewport.get("evidence_refs") if isinstance(viewport.get("evidence_refs"), list) else []
         refs = _refs(ctx, viewport.get("evidence_refs"), f"{label}.evidence_refs", require_image=True)
+        first_img = True
         for ref in refs:
             if _is_image(ref):
-                image_hashes.append((ref.name, _file_hash(ref)))
-                if size is not None:
-                    for raw_ref in raw_refs:
-                        if isinstance(raw_ref, str) and (ctx.packet_dir / raw_ref).resolve() == ref:
-                            viewport_size_by_ref[raw_ref] = size
+                image_hashes.append((ref.name, ctx.evidence_hashes.get(str(ref)) or _file_hash(ref)))
+                matched_ref = next((r for r in raw_refs if isinstance(r, str) and (ctx.packet_dir / r).resolve() == ref), ref.name)
+                image_targets.append((ref, matched_ref, size if first_img else None))
+                first_img = False
+                if size is not None and matched_ref in raw_refs:
+                    viewport_size_by_ref[matched_ref] = size
         ctx.stats["viewports"] += 1
     if not simple_ui and len(viewports) >= 2 and len(sizes) < 2:
         ctx.error("runtime_ui_viewport_duplicate", "UI 证据至少需要 2 个不同尺寸的视口，不能仅用同尺寸不同主题冒充多视口")
     if len(image_hashes) >= 2 and len({digest for _, digest in image_hashes}) == 1:
         ctx.error("runtime_ui_viewports_duplicate", "不同视口使用了完全相同的截图，必须提供真实的多视口证据")
+    review_obj = ui.get("visual_review") if isinstance(ui.get("visual_review"), dict) else {}
+    _validate_ui_images(
+        ctx, image_targets,
+        check_bleed=_is_visual_asset_style(review_obj.get("style_profile")),
+        legacy_warn_only=_is_untouched_packet(ctx.target, ctx.packet_path),
+    )
     for key, required_keys in UI_CHECK_KEYS.items():
         if simple_ui and key not in SIMPLE_UI_CHECK_GROUPS and ui.get(key) in (None, {}):
             continue

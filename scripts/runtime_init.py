@@ -9,6 +9,7 @@ from design_style_brief import (
     build_frontend_design_brief,
     discover_design_token_files,
     frontend_design_brief_relpath,
+    is_visual_asset_style,
     resolve_style_profile,
 )
 from managed_assets import atomic_write_json, atomic_write_text
@@ -38,6 +39,10 @@ _DEFAULT_VIEWPORTS: dict[str, tuple[tuple[str, str, str | None], tuple[str, str,
     "mobile_ui": (("default-light", "411x914", "light"), ("narrow-light", "320x914", "light")),
     "web_ui": (("desktop", "1440x900", None), ("mobile", "390x844", None)),
     "desktop_ui": (("standard", "1440x900", None), ("compact", "1024x768", None)),
+}
+_STYLE_VIEWPORTS: dict[str, tuple[tuple[str, str, str | None], tuple[str, str, str | None]]] = {
+    "cover_editorial": (("full-res", "1600x640", None), ("thumb-400", "400x160", None)),
+    "illustration_asset": (("full-light", "1200x900", "light"), ("compact-dark", "400x300", "dark")),
 }
 
 
@@ -123,12 +128,12 @@ def _build_ui(
     if surface not in UI_SURFACES:
         return {"applicable": False, "reason": f"<说明为何 {surface} 任务不涉及可视化界面验证（至少 12 字）>"}
     simple_ui = is_simple_ui(surface, risk)
-    defaults = _DEFAULT_VIEWPORTS[surface]
+    defaults = _STYLE_VIEWPORTS.get(style_id) or _DEFAULT_VIEWPORTS[surface]
     selected = defaults[:1] if simple_ui else defaults
     viewports: list[dict[str, Any]] = []
     ui_refs: list[str] = []
     for idx, (vp_name, vp_size, vp_theme) in enumerate(selected, start=1):
-        img_ref = f"evidence/viewport-{idx}.png"
+        img_ref = f"evidence/{vp_name}.png" if style_id in _STYLE_VIEWPORTS else f"evidence/viewport-{idx}.png"
         ui_refs.append(img_ref)
         entry: dict[str, Any] = {"name": vp_name, "size": vp_size, "evidence_refs": [img_ref]}
         if vp_theme is not None:
@@ -261,9 +266,11 @@ def _write_ui_prompts(
             ),
         )
         payload["visual_review_prompt_ref"] = prompt_ref
+        bleed_opt = " --check-bleed" if is_visual_asset_style(style_id) else ""
         payload["next_action"] = (
-            f"动工前先阅读 {brief_ref} 锁定 {style_id} 端风格与项目设计 Token；"
-            f"完工截齐 {evidence_rel}/ 双视口真图后，将 {prompt_ref} 填好业务目标委派只读子智能体执行「产品视觉总监」盲审并写入 ui.visual_review，"
+            f"动工前先阅读 {brief_ref} 锁定 {style_id} 风格与项目设计 Token；"
+            f"完工截齐 {evidence_rel}/ 双图后先运行 runtime inspect{bleed_opt}（0.3 秒像素体检），"
+            f"再将体检摘要贴入 {prompt_ref} 委派轻量快速档只读子智能体执行「产品视觉总监」盲审并写入 ui.visual_review，"
             f"最后运行 python3 scripts/harness.py runtime check --target . --packet {packet_ref} --json"
         )
     else:

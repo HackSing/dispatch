@@ -19,6 +19,10 @@ RUNTIME_PACKET_EXAMPLE = """快速生成骨架（推荐；UI/封面任务在动�
     [--style <ios_hig|android_material|mobile_adaptive|desktop_native|web_app|cover_editorial|illustration_asset>] \\
     [--mock] [--acceptance-ref <path>] [--force]
 
+送审前 0.3 秒本地确定性图片体检（拦白/黑屏废图、尺寸错配、重复图、边缘漏底与封面出血爆框；输出 summary_lines 直接贴进视觉总监任务书）：
+  python3 scripts/harness.py runtime inspect --target . \\
+    --image <图1> [--image <图2> ...] [--expected-size WxH ...] [--check-bleed] --json
+
 运行态证据包形状（docs-harness/runtime-verification/v1）：
 {
   "schema_version": "docs-harness/runtime-verification/v1",
@@ -90,7 +94,7 @@ RUNTIME_PACKET_EXAMPLE = """快速生成骨架（推荐；UI/封面任务在动�
 - defects 与 no_defect_rationale 互斥：有 defects 时 no_defect_rationale 必须为 null 且 iterations 保留失败轮与修复后终轮 passed；无 defects 时 no_defect_rationale 必填 >=30 字且 iterations 不含 failed。
 - iterations[].status 仅接受 passed|failed；defects[].severity 仅接受 blocker|major|minor。
 - 关联带 live_e2e 的 Acceptance 时额外硬校验：environment.mock=false、冻结实机 criterion_id 100% 覆盖、每轮 deploy_ref、缺陷修复后终轮变更 deploy_ref 并填 rechecked_criteria。
-检查器拒绝空泛观察、缺失证据、必需状态/数据场景缺失、UI 单视口或重复截图、未通过或未读真图的视觉总监审查、无对抗探测、缺陷未闭环、未声明的 mock 限制。"""
+检查器拒绝空泛观察、缺失证据、必需状态/数据场景缺失、UI 单视口或重复截图、白/黑/全透明废图、损坏图或视口尺寸方向严重错配、未通过或未读真图的视觉总监审查、无对抗探测、缺陷未闭环、未声明的 mock 限制。"""
 SURFACES = ("web_ui", "desktop_ui", "mobile_ui", "api", "cli", "install", "other")
 RISK_LEVELS = ("simple", "complex")
 SEVERITIES = ("blocker", "major", "minor")
